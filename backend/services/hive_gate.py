@@ -2,7 +2,9 @@
 """班次联读闸：跨表只读拼装，不替代各工序写口。"""
 from __future__ import annotations
 from typing import Any
+
 from db import connect
+from services import chain_book
 from services.wax_rules import readiness_from_snapshot
 
 
@@ -38,6 +40,22 @@ def snapshot(shift_no: str) -> dict[str, Any]:
                 "SELECT * FROM label_seal WHERE fill_no=? ORDER BY id DESC LIMIT 1",
                 (fill["fill_no"],),
             ).fetchone()
+        # waxcomb-13：回退前择链码读引用——从蜂群切流账册读已出库集合。
+        outbound = []
+        if fill:
+            outbound = chain_book.outbound_chains_for(
+                fill_no=fill["fill_no"], fill_id=fill["id"], conn=conn
+            )
+
+    fill_d = dict(fill) if fill else None
+    if fill_d is not None:
+        chain = outbound[0] if outbound else {}
+        model = chain_book.fill_read_model(fill_d, chain)
+        fill_d = model
+    label_d = dict(label) if label else None
+    if label_d is not None and outbound:
+        label_d["outbound_chain_code"] = outbound[0].get("chain_code")
+
     snap = {
         "shift_no": shift_no,
         "hive": dict(hive) if hive else None,
@@ -46,8 +64,13 @@ def snapshot(shift_no: str) -> dict[str, Any]:
         "extract": dict(extract) if extract else None,
         "moisture": dict(moisture) if moisture else None,
         "adulteration": dict(adul) if adul else None,
-        "fill": dict(fill) if fill else None,
-        "label": dict(label) if label else None,
+        "fill": fill_d,
+        "label": label_d,
+        "chain": {
+            "outbound": outbound,
+            "outbound_chain_code": outbound[0]["chain_code"] if outbound else None,
+            "ledger": "chain_ledger",
+        },
     }
     snap["readiness"] = readiness_from_snapshot(snap)
     return snap
@@ -55,6 +78,7 @@ def snapshot(shift_no: str) -> dict[str, Any]:
 
 def triage() -> dict[str, Any]:
     hints: list[dict[str, str]] = []
+    chain_map = chain_book.outbound_chain_map()
     with connect() as conn:
         for row in conn.execute("SELECT * FROM hive_registry WHERE status='草稿'").fetchall():
             hints.append({"kind": "蜂群草稿", "ref": row["hive_no"], "text": "草稿蜂群禁开采蜜班次、禁开水分折射"})
@@ -71,7 +95,15 @@ def triage() -> dict[str, Any]:
         for row in conn.execute("SELECT * FROM adulteration_screen WHERE status='退蜜'").fetchall():
             hints.append({"kind": "退蜜", "ref": row["shift_no"], "text": "退蜜判定禁封标签"})
         for row in conn.execute("SELECT * FROM fill_batch WHERE status='已出库'").fetchall():
-            hints.append({"kind": "已出库", "ref": row["fill_no"], "text": "已出库灌装禁回退待灌"})
+            chain = chain_map.get(str(row["fill_no"]))
+            code = chain["chain_code"] if chain else None
+            code_tag = f"，链码 {code} 已烙账册拒回刷" if code else ""
+            hints.append({
+                "kind": "已出库",
+                "ref": row["fill_no"],
+                "text": f"已出库灌装禁回退待灌{code_tag}",
+                **({"chain_code": code} if code else {}),
+            })
         for row in conn.execute("SELECT * FROM label_seal WHERE status='草稿'").fetchall():
             hints.append({"kind": "草稿标签", "ref": row["label_no"], "text": "草稿标签不得冒充已封存"})
         for row in conn.execute("SELECT * FROM label_seal WHERE status='已封存'").fetchall():

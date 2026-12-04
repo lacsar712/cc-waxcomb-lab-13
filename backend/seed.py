@@ -3,10 +3,102 @@ from __future__ import annotations
 from db import connect, ensure_db, now_iso
 
 
+def seed_outbound_scenario() -> None:
+    """waxcomb-13 场景：FL-勐海-01 已贴蜜仓出库链码 CC-OUT-MH-01。
+
+    幂等：FL-勐海-01 已存在则只补账册烙记（不重复插行）。
+    供灌装批→标签封存→掺假筛查→摇蜜落桶→巢脾抽检五页联巡。
+    """
+    ensure_db()
+    ts = now_iso()
+    with connect() as conn:
+        existing = conn.execute(
+            "SELECT id FROM fill_batch WHERE fill_no='FL-勐海-01' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if existing:
+            fill_id = int(existing["id"])
+            fill_row = conn.execute(
+                "SELECT fill_no, status FROM fill_batch WHERE id=?", (fill_id,)
+            ).fetchone()
+            label = conn.execute(
+                "SELECT id, label_no FROM label_seal WHERE fill_no='FL-勐海-01' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            label_no = label["label_no"] if label else "LB-勐海-01"
+            conn.execute(
+                "INSERT OR IGNORE INTO chain_ledger(chain_code, chain_kind, ref_table, ref_no, "
+                "fill_id, label_no, track, state, imprinted_by, note, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "CC-OUT-MH-01", "蜜仓出库", "fill_batch", "FL-勐海-01", fill_id,
+                    label_no, "outbound", "已烙", "seed",
+                    "FL-勐海-01 蜜仓出库链码烙入蜂群切流账册，拒回刷", ts, ts,
+                ),
+            )
+            conn.commit()
+            return
+
+        conn.execute(
+            "INSERT INTO hive_registry(hive_no, yard, frames, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("HV-勐海-01", "勐海茶区", 30.0, "正式", "FL-勐海-01 出库链码主群", "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO harvest_shift(shift_no, hive_no, target_baum, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("SH-勐海-01", "HV-勐海-01", 42.5, "已收工", "FL-勐海-01 巡页班次", "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO comb_sample(sample_no, shift_no, cells_pct, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("CB-勐海-01", "SH-勐海-01", 88.0, "已抽", "巢脾抽检齐", "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO extract_batch(extract_no, shift_no, kg, gap_hours, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            ("EX-勐海-01", "SH-勐海-01", 612.0, 96.0, "已落桶", "摇蜜落桶齐", "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO moisture_refract(refract_no, shift_no, brix, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("MR-勐海-01", "SH-勐海-01", 18.6, "已测", "水分折射已测", "seed", ts, ts),
+        )
+        conn.execute(
+            "INSERT INTO adulteration_screen(screen_no, shift_no, flag, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("AD-勐海-01", "SH-勐海-01", "无异常", "已清", "掺假筛查已清", "seed", ts, ts),
+        )
+        cur = conn.execute(
+            "INSERT INTO fill_batch(fill_no, shift_no, liters, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("FL-勐海-01", "SH-勐海-01", 600.0, "已出库",
+             "已贴蜜仓出库链码 CC-OUT-MH-01", "seed", ts, ts),
+        )
+        fill_id = int(cur.lastrowid)
+        cur_lb = conn.execute(
+            "INSERT INTO label_seal(label_no, fill_no, batch_code, status, note, actor, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            ("LB-勐海-01", "FL-勐海-01", "CC-OUT-MH-01", "已封存",
+             "蜜仓出库链码贴码封存", "seed", ts, ts),
+        )
+        label_id = int(cur_lb.lastrowid)
+        conn.execute(
+            "INSERT INTO chain_ledger(chain_code, chain_kind, ref_table, ref_no, fill_id, label_no, "
+            "track, state, imprinted_by, note, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                "CC-OUT-MH-01", "蜜仓出库", "fill_batch", "FL-勐海-01", fill_id, "LB-勐海-01",
+                "outbound", "已烙", "seed",
+                "FL-勐海-01 蜜仓出库链码烙入蜂群切流账册，拒回刷", ts, ts,
+            ),
+        )
+        conn.commit()
+
+
 def seed_data() -> None:
     ensure_db()
     with connect() as conn:
         if conn.execute("SELECT COUNT(*) AS c FROM hive_registry").fetchone()["c"]:
+            seed_outbound_scenario()
             return
         ts = now_iso()
         hives = [
@@ -78,6 +170,8 @@ def seed_data() -> None:
             ("LB-02", "FL-01", "WX-DRAFT", "草稿", "seed", "seed", ts, ts),
         )
         conn.commit()
+    # 基线播种后再补 waxcomb-13 FL-勐海-01 出库场景（独立事务，幂等）。
+    seed_outbound_scenario()
 
 
 def seed_status_counts() -> dict[str, int]:

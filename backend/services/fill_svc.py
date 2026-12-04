@@ -1,22 +1,51 @@
 # -*- coding: utf-8 -*-
-"""蜂巢脾蜜检台 · 灌装批（养蜂主链，非渥堆/色牢度/冷链同骨）。"""
+"""蜂巢脾蜜检台 · 灌装批（养蜂主链，非渥堆/色牢度/冷链同骨）。
+
+waxcomb-13：已出库蜜罐（蜜仓出库链码已烙蜂群切流账册）禁回退待灌。
+回退统一走 :func:`rollback_to_pending` 单轨写口：动写前择链码读引用，
+命中已出库集合即拒；并发同窗由 BEGIN IMMEDIATE + 条件更新 + 回退簿保证
+只产生一条 accepted 轨，正式表 fill_batch 零脏增。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import chain_book
 
 
-def list_items(limit: int = 200) -> list[dict[str, Any]]:
+def list_items(limit: int = 200, enrich: bool = True) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM fill_batch ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    items = [dict(r) for r in rows]
+    if not enrich:
+        return items
+    cmap = chain_book.outbound_chain_map((r.get("fill_no") for r in items))
+    return [
+        chain_book.fill_read_model(r, cmap.get(str(r.get("fill_no"))))
+        for r in items
+    ]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         r = conn.execute("SELECT * FROM fill_batch WHERE id=?", (item_id,)).fetchone()
     return dict(r) if r else None
+
+
+def detail(item_id: int) -> dict[str, Any]:
+    """灌装详情对读：正式行 + 链码引用 + 回退齐套灯（对出库旗而非待灌绿）。"""
+    item = get_item(item_id)
+    if not item:
+        raise ValueError("记录不存在")
+    chains = chain_book.outbound_chains_for(fill_no=item.get("fill_no"), fill_id=item_id)
+    if not chains:
+        chains = [chain_book.outbound_chain_map([item.get("fill_no")]).get(str(item.get("fill_no")))]
+        chains = [c for c in chains if c]
+    chain = chains[0] if chains else {}
+    model = chain_book.fill_read_model(item, chain)
+    lamp = chain_book.rollback_lamp(model, chains or None)
+    return {"item": model, "chains": chains, "rollback": lamp}
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
@@ -55,6 +84,95 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     return item
 
 
+def rollback_to_pending(item_id: int, actor: str, reason: str = "") -> dict[str, Any]:
+    """调度席「回待灌」唯一写口（单轨、并发安全、出库链码封闸）。
+
+    - 已出库 / 链码在已出库集合：写 rejected 回退簿 + 审计，抛
+      :class:`chain_book.RollbackBlocked`，行保持「已出库」；
+    - 已是待灌：记 idempotent 轨，幂等返回（不重复变迁）；
+    - 其余状态：BEGIN IMMEDIATE 锁内复校后条件更新为待灌，记一条 accepted。
+    """
+    old = get_item(item_id)
+    if not old:
+        raise ValueError("记录不存在")
+    actor = actor or "system"
+
+    conn = connect()
+    conn.isolation_level = None  # 自行管理 BEGIN/COMMIT，避免隐式事务嵌套
+    result_item: dict[str, Any] | None = None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM fill_batch WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            conn.execute("ROLLBACK")
+            raise ValueError("记录不存在")
+        current = dict(row)
+        chains = chain_book.outbound_chains_for(
+            fill_no=current.get("fill_no"), fill_id=item_id, conn=conn
+        )
+        block_reason = chain_book.block_reason_for(current, chains)
+        chain_code = chains[0]["chain_code"] if chains else None
+        fill_no = str(current.get("fill_no") or "")
+        old_status = str(current.get("status") or "")
+
+        if block_reason:
+            chain_book.record_rollback_attempt(
+                fill_id=item_id, fill_no=fill_no, from_status=old_status,
+                to_status="待灌", verdict="rejected", actor=actor,
+                reason=block_reason, chain_code=chain_code, conn=conn,
+            )
+            conn.execute("COMMIT")
+            audit("fill_batch", item_id, "rollback_blocked", block_reason, actor)
+            raise chain_book.RollbackBlocked(
+                block_reason, chain_code=chain_code, fill_no=fill_no, status=old_status
+            )
+
+        if old_status == "待灌":
+            chain_book.record_rollback_attempt(
+                fill_id=item_id, fill_no=fill_no, from_status=old_status,
+                to_status="待灌", verdict="idempotent", actor=actor,
+                reason="已在待灌，重复回退按幂等单轨处理", chain_code=None, conn=conn,
+            )
+            conn.execute("COMMIT")
+            result_item = get_item(item_id)
+        else:
+            cur = conn.execute(
+                "UPDATE fill_batch SET status=?, updated_at=? WHERE id=?",
+                ("待灌", now_iso(), item_id),
+            )
+            if cur.rowcount != 1:
+                conn.execute("ROLLBACK")
+                raise RuntimeError("回退条件更新未命中任何行")
+            chain_book.record_rollback_attempt(
+                fill_id=item_id, fill_no=fill_no, from_status=old_status,
+                to_status="待灌", verdict="accepted", actor=actor,
+                reason=reason or f"调度回退 {old_status}→待灌（同窗单轨）",
+                chain_code=None, conn=conn,
+            )
+            conn.execute("COMMIT")
+    except chain_book.RollbackBlocked:
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    if result_item is None:
+        audit(
+            "fill_batch", item_id, "rollback_to_pending",
+            f"fill_batch 从 {old.get('status')} 回退为 待灌；{reason or '单轨条件写'}",
+            actor,
+        )
+        result_item = get_item(item_id)
+    if not result_item:
+        raise ValueError("写入后读取失败")
+    return result_item
+
+
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not status:
         raise ValueError("状态不能为空")
@@ -63,6 +181,9 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    if status == "待灌":
+        # 任何「回待灌」写口（页面状态按钮/通用表单/API）都过单轨封闸。
+        return rollback_to_pending(item_id, actor)
     with connect() as conn:
         conn.execute(
             "UPDATE fill_batch SET status=?, updated_at=? WHERE id=?",
@@ -99,7 +220,7 @@ def page_bundle() -> dict[str, Any]:
         "title": "灌装批",
         "table": "fill_batch",
         "summary": summarize(),
-        "note": "灌装批写口只服务本工序；下游可读须走 hive_gate 联读。",
+        "note": "灌装批写口只服务本工序；已出库链码回退封闸见 chain_book；下游可读须走 hive_gate 联读。",
     }
 
 

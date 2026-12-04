@@ -65,6 +65,8 @@ def create_app():
         config.add_route("api_sum_fills", "/api/fills/summary")
         config.add_route("api_create_fills", "/api/fills")
         config.add_route("api_status_fills", "/api/fills/{item_id}/status")
+        config.add_route("api_detail_fills", "/api/fills/{item_id}")
+        config.add_route("api_rollback_fills", "/api/fills/{item_id}/rollback")
         config.add_route("api_list_labels", "/api/labels")
         config.add_route("api_sum_labels", "/api/labels/summary")
         config.add_route("api_create_labels", "/api/labels")
@@ -370,15 +372,62 @@ def create_app():
         def _status_fills(request):
             u = require_write(request)
             from services import fill_svc as svc
+            from services.chain_book import RollbackBlocked
             item_id = int(request.matchdict["item_id"])
             body = request.json_body if isinstance(request.json_body, dict) else {}
             try:
                 item = svc.update_status(item_id, str(body.get("status") or ""), u["username"])
+            except RollbackBlocked as e:
+                request.response.status = 400
+                return {
+                    "error": str(e),
+                    "code": e.code,
+                    "reason": e.reason,
+                    "chain_code": e.chain_code,
+                    "fill_no": e.fill_no,
+                    "blocked": True,
+                }
             except ValueError as e:
                 request.response.status = 400
                 return {"error": str(e)}
             return {"item": item}
         config.add_view(_status_fills, route_name="api_status_fills", request_method="POST", renderer="json")
+
+        def _detail_fills(request):
+            require_login(request)
+            from services import fill_svc as svc
+            item_id = int(request.matchdict["item_id"])
+            try:
+                return svc.detail(item_id)
+            except ValueError as e:
+                request.response.status = 404
+                return {"error": str(e)}
+        config.add_view(_detail_fills, route_name="api_detail_fills", request_method="GET", renderer="json")
+
+        def _rollback_fills(request):
+            u = require_write(request)
+            from services import fill_svc as svc
+            from services.chain_book import RollbackBlocked
+            item_id = int(request.matchdict["item_id"])
+            body = request.json_body if isinstance(request.json_body, dict) else {}
+            reason = str(body.get("reason") or "")
+            try:
+                item = svc.rollback_to_pending(item_id, u["username"], reason)
+            except RollbackBlocked as e:
+                request.response.status = 400
+                return {
+                    "error": str(e),
+                    "code": e.code,
+                    "reason": e.reason,
+                    "chain_code": e.chain_code,
+                    "fill_no": e.fill_no,
+                    "blocked": True,
+                }
+            except ValueError as e:
+                request.response.status = 400
+                return {"error": str(e)}
+            return {"ok": True, "item": item}
+        config.add_view(_rollback_fills, route_name="api_rollback_fills", request_method="POST", renderer="json")
 
         def _list_labels(request):
             require_login(request)
@@ -407,10 +456,21 @@ def create_app():
         def _status_labels(request):
             u = require_write(request)
             from services import label_svc as svc
+            from services.chain_book import RollbackBlocked
             item_id = int(request.matchdict["item_id"])
             body = request.json_body if isinstance(request.json_body, dict) else {}
             try:
                 item = svc.update_status(item_id, str(body.get("status") or ""), u["username"])
+            except RollbackBlocked as e:
+                request.response.status = 400
+                return {
+                    "error": str(e),
+                    "code": e.code,
+                    "reason": e.reason,
+                    "chain_code": e.chain_code,
+                    "fill_no": e.fill_no,
+                    "blocked": True,
+                }
             except ValueError as e:
                 request.response.status = 400
                 return {"error": str(e)}

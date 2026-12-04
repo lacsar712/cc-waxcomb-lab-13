@@ -48,3 +48,13 @@ th, td { border-bottom: 1px solid var(--line); padding: 8px; text-align: left; f
   .wax-main { padding: 14px 10px 20px; }
   .wax-bottom { justify-content: flex-start; overflow-x: auto; }
 }
+
+/* waxcomb-13 · 蜜仓出库链码回退封闸（灌装列表/标签页共享） */
+tr.row-outbound { background: #fff6f4; }
+.chain-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; color: #8a4b12; word-break: break-all; }
+.rb-btn { border: 1px solid #c9a86a; background: #fff7e6; color: #6b4e16; border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: .85rem; margin: 2px 4px 2px 0; }
+.rb-btn:hover:not(:disabled) { background: #ffe9bf; }
+.rb-btn.rb-locked { border-color: #d9a8a8; background: #f8e0d4; color: #a33; }
+.rb-btn:disabled { opacity: .55; cursor: not-allowed; }
+.detail-btn { border: 1px solid var(--line); background: #fff; color: #6b4e16; border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: .85rem; }
+.rb-reason { color: var(--danger); font-size: .8rem; margin-top: 4px; max-width: 280px; }

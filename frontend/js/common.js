@@ -1,5 +1,6 @@
 window.WX = {
   tokenKey: "waxcomb_token",
+  user: null,
   getToken() {
     try { return sessionStorage.getItem(this.tokenKey) || ""; } catch (_) { return ""; }
   },
@@ -15,6 +16,9 @@ window.WX = {
     if (token) h["X-Waxcomb-Token"] = token;
     return h;
   },
+  isDispatcher() {
+    return !this.user || this.user.role === "dispatcher";
+  },
   wireChrome() {
     const btn = document.getElementById("btn-logout");
     if (btn && !btn.dataset.bound) {
@@ -22,6 +26,7 @@ window.WX = {
       btn.onclick = async () => {
         try { await this.post("/api/logout", {}); } catch (_) {}
         this.setToken("");
+        this.user = null;
         location.href = "/login";
       };
     }
@@ -31,6 +36,7 @@ window.WX = {
     let me = null;
   try { me = await this.get("/api/me"); } catch (_) { me = null; }
     if (!me || !me.user) { location.href = "/login"; return; }
+    this.user = me.user;
     const banner = document.getElementById("session-banner");
     if (banner) banner.textContent = me.user.username + " · " + me.user.role + (title ? " · " + title : "");
     if (me.user.role !== "dispatcher") {

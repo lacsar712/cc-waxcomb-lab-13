@@ -5,18 +5,41 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>蜂巢脾蜜检台 · 灌装批</title>
   <link rel="stylesheet" href="/static/css/waxcomb.css" />
+  <style>
+    .fill-board-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
+    .fill-board-table th, .fill-board-table td { padding: 8px 10px; border-bottom: 1px solid var(--line, #e7d9b8); text-align: left; vertical-align: top; }
+    .fill-board-table th { background: #f6ecd2; color: #6b4e16; white-space: nowrap; }
+    .fill-board-table tr.row-outbound { background: #fff6f4; }
+    .chain-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; color: #8a4b12; word-break: break-all; }
+    .rb-btn { border: 1px solid #c9a86a; background: #fff7e6; color: #6b4e16; border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: .85rem; margin: 2px 4px 2px 0; }
+    .rb-btn:hover:not(:disabled) { background: #ffe9bf; }
+    .rb-btn.rb-locked { border-color: #d9a8a8; background: #f8e0d4; color: #a33; }
+    .rb-btn:disabled { opacity: .55; cursor: not-allowed; }
+    .detail-btn { border: 1px solid var(--line, #e7d9b8); background: #fff; color: #6b4e16; border-radius: 8px; padding: 4px 10px; cursor: pointer; font-size: .85rem; }
+    .rb-reason { color: var(--danger, #b3402a); font-size: .8rem; margin-top: 4px; max-width: 260px; }
+    .detail-card { border: 1px solid var(--line, #e7d9b8); border-radius: 12px; padding: 12px 14px; background: #fffdf7; }
+    .detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 16px; margin: 8px 0; }
+    .detail-grid .k { color: #8a7a55; font-size: .8rem; }
+    .detail-grid .v { font-weight: 600; }
+    .lamp-line { margin: 8px 0; }
+    .chain-refs { font-size: .85rem; }
+  </style>
 </head>
 <body class="wax-shell">
   <main class="wax-main">
     <header class="wax-head">
       <h1>灌装批</h1>
-      <p class="muted">灌装批；未灌装禁打标签；已出库禁回退待灌</p>
+      <p class="muted">灌装批；未灌装禁打标签；已贴蜜仓出库链码的蜜罐禁回退待灌（拒因停调度，仍已出库，同窗单轨）</p>
       <p id="session-banner" class="muted">加载会话…</p>
     </header>
     <div id="flash-bar" class="flash hidden"></div>
     <section class="card">
-      <div class="card-head"><h2>蜂场数据</h2><button type="button" id="btn-refresh">刷新</button></div>
-      <div id="data-table"></div>
+      <div class="card-head"><h2>灌装列表（对出库链码）</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div id="fill-board"><p class="muted">加载中…</p></div>
+    </section>
+    <section class="card">
+      <h2>批次详情（对出库旗，非待灌绿）</h2>
+      <div id="fill-detail" class="muted">点击列表「详情」查看链码引用与回退齐套灯；FL-勐海-01 将自动展开。</div>
     </section>
     <section class="card">
       <h2>本工序写入</h2>
@@ -35,9 +58,9 @@
       <p class="muted">主链：蜂群册 → 采蜜班次 → 巢脾抽检 → 摇蜜落桶 → 水分折射 → 掺假筛查 → 灌装批 → 标签封存</p>
     </section>
     <section class="card">
-      <h2>班次联读</h2>
+      <h2>班次联读（含回退待灌闸灯）</h2>
       <div class="row">
-        <label>采蜜班次号<input id="cross-shift" placeholder="例如 SH-梅林01" /></label>
+        <label>采蜜班次号<input id="cross-shift" placeholder="例如 SH-勐海-01 / SH-梅林01" /></label>
         <button type="button" id="btn-cross">联读</button>
       </div>
       <pre id="cross-out" class="mono"></pre>

@@ -59,6 +59,44 @@ CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   table_name TEXT, row_id INTEGER, action TEXT, detail TEXT, actor TEXT, created_at TEXT
 );
+-- waxcomb-13 · 蜂群切流账册：蜜仓出库链码烙记（现行轨唯一，拒回刷）。
+-- 已出库链码一经烙入即与灌装批/标签同轨固化；回退写口动写前必须择链码读引用。
+CREATE TABLE IF NOT EXISTS chain_ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chain_code TEXT NOT NULL UNIQUE,
+  chain_kind TEXT NOT NULL,
+  ref_table TEXT NOT NULL DEFAULT 'fill_batch',
+  ref_no TEXT NOT NULL,
+  fill_id INTEGER,
+  label_no TEXT,
+  track TEXT NOT NULL DEFAULT 'outbound',
+  state TEXT NOT NULL DEFAULT '已烙',
+  imprinted_by TEXT,
+  note TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+-- waxcomb-13 · 回退簿：每次回退尝试一条轨（accepted/idempotent/rejected），
+-- 正式表 fill_batch 永不因回退新增行；并发同窗由 BEGIN IMMEDIATE + 条件更新保证单轨。
+CREATE TABLE IF NOT EXISTS rollback_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  fill_id INTEGER NOT NULL,
+  fill_no TEXT NOT NULL,
+  from_status TEXT,
+  to_status TEXT NOT NULL,
+  chain_code TEXT,
+  verdict TEXT NOT NULL,
+  reason TEXT,
+  actor TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_chain_ref
+  ON chain_ledger(ref_table, ref_no, state);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_chain_active_out
+  ON chain_ledger(ref_table, ref_no)
+  WHERE state='已烙' AND chain_kind='蜜仓出库';
+CREATE INDEX IF NOT EXISTS idx_rollback_fill
+  ON rollback_log(fill_id, verdict);
 """
 
 
@@ -68,8 +106,10 @@ def now_iso() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    # timeout/busy_timeout：同窗并发回退时写锁等待而非立刻 database is locked。
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=8000")
     return conn
 
 

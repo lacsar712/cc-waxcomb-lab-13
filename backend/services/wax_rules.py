@@ -2,6 +2,8 @@
 """蜂场主链 readiness：把联读快照翻成中文可点结论。"""
 from __future__ import annotations
 from typing import Any
+
+from services.chain_book import rollback_lamp
 from services.policy import (
     MIN_EXTRACT_GAP_HOURS,
     can_extract,
@@ -29,6 +31,8 @@ def readiness_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
     adul = snap.get("adulteration") or {}
     fill = snap.get("fill") or {}
     label = snap.get("label") or {}
+    chain_info = snap.get("chain") or {}
+    outbound_chains = chain_info.get("outbound") if isinstance(chain_info, dict) else None
 
     checks: list[dict[str, Any]] = []
     harv_ok, harv_msg = can_open_harvest(_st(hive))
@@ -57,6 +61,10 @@ def readiness_from_snapshot(snap: dict[str, Any]) -> dict[str, Any]:
 
     seal_ok, seal_msg = can_seal_label(_st(fill), _st(adul), _st(label))
     checks.append({"code": "seal_label", "title": "可否封标签", "ok": seal_ok, "detail": seal_msg})
+
+    # waxcomb-13：回退齐套灯。已出库链码批必须红灯（不得涂成可回待灌绿）；
+    # 仅已出库/链码命中封闸，其余状态按实际给绿或幂等中性。
+    checks.append(rollback_lamp(fill if isinstance(fill, dict) else None, outbound_chains))
 
     checks.append({
         "code": "extract_gap",

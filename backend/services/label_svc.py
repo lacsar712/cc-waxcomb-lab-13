@@ -1,16 +1,51 @@
 # -*- coding: utf-8 -*-
-"""蜂巢脾蜜检台 · 标签封存（养蜂主链，非渥堆/色牢度/冷链同骨）。"""
+"""蜂巢脾蜜检台 · 标签封存（养蜂主链，非渥堆/色牢度/冷链同骨）。
+
+waxcomb-13：标签是蜜仓出库链码的贴码载体。贴有现行出库链码的
+已封存标签与蜂群切流账册同轨固化，回改草稿/作废一律拒（链码引用
+拒回刷）；列表只读带出链码引用与灌装出库旗，不制造假绿。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import chain_book
+
+
+def _fill_status_map() -> dict[str, dict[str, Any]]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM fill_batch ORDER BY id DESC"
+        ).fetchall()
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        d = dict(r)
+        out.setdefault(str(d["fill_no"]), d)  # 最新一行优先
+    return out
+
+
+def _enrich(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not rows:
+        return rows
+    label_chains = chain_book.label_chain_map()
+    fill_map = _fill_status_map()
+    for r in rows:
+        chain = label_chains.get(str(r.get("label_no"))) or {}
+        fill = fill_map.get(str(r.get("fill_no"))) or {}
+        code = chain.get("chain_code")
+        fill_outbound = str(fill.get("status") or "") == "已出库"
+        r["outbound_chain_code"] = code
+        r["fill_status"] = fill.get("status")
+        r["outbound"] = bool(code or fill_outbound)
+        r["chain_locked"] = bool(code and str(r.get("status") or "") == "已封存")
+    return rows
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM label_seal ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    return _enrich([dict(r) for r in rows])
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
@@ -55,6 +90,45 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     return item
 
 
+def _assert_chain_seal_locked(old: dict[str, Any], target_status: str) -> None:
+    """贴出库链码的已封存标签禁回改（与灌装回退封闸同一账册依据）。"""
+    if str(old.get("status") or "") != "已封存" or target_status == "已封存":
+        return
+    label_no = str(old.get("label_no") or "")
+    fill_no = str(old.get("fill_no") or "")
+    chain = chain_book.label_chain_map().get(label_no)
+    if chain is None:
+        chains = chain_book.outbound_chains_for(fill_no=fill_no)
+        chain = chains[0] if chains else None
+    fill_status = None
+    with connect() as conn:
+        fr = conn.execute(
+            "SELECT status FROM fill_batch WHERE fill_no=? ORDER BY id DESC LIMIT 1", (fill_no,)
+        ).fetchone()
+        if fr:
+            fill_status = fr["status"]
+    if not chain and fill_status != "已出库":
+        return
+    code = chain.get("chain_code") if chain else None
+    if code:
+        reason = (
+            f"标签 {label_no} 所贴蜜仓出库链码 {code} 已烙入蜂群切流账册，"
+            f"已封存标签禁回改「{target_status}」，链码引用拒回刷"
+        )
+    else:
+        reason = (
+            f"标签 {label_no} 关联灌装批 {fill_no} 已出库，"
+            f"已封存标签禁回改「{target_status}」，链码引用拒回刷"
+        )
+    raise chain_book.RollbackBlocked(
+        reason,
+        code="LABEL_OUTBOUND_CHAIN_LOCKED",
+        chain_code=code,
+        fill_no=fill_no,
+        status=str(old.get("status") or ""),
+    )
+
+
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not status:
         raise ValueError("状态不能为空")
@@ -63,6 +137,7 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    _assert_chain_seal_locked(old, status)
     with connect() as conn:
         conn.execute(
             "UPDATE label_seal SET status=?, updated_at=? WHERE id=?",
@@ -99,7 +174,7 @@ def page_bundle() -> dict[str, Any]:
         "title": "标签封存",
         "table": "label_seal",
         "summary": summarize(),
-        "note": "标签封存写口只服务本工序；下游可读须走 hive_gate 联读。",
+        "note": "标签封存写口只服务本工序；出库链码贴码锁见 chain_book；下游可读须走 hive_gate 联读。",
     }
 
 
